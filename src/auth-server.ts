@@ -6,7 +6,7 @@ import * as path from 'path';
 function getKeysFilePath(): string {
   const relativePath = path.join(
     path.dirname(new URL(import.meta.url).pathname),
-    '../gcp-oauth.keys.json'
+    './gcp-oauth.keys.json'
   );
   const absolutePath = path.resolve(relativePath);
   console.log("Relative path:", relativePath);

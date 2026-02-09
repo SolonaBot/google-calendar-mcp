@@ -1,11 +1,16 @@
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+juimport { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { google } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library';
-import * as fs from 'fs/promises';
-import * as path from 'path';
+import { TokenManager, GOOGLE_ALL_SCOPES } from '@google-mcp/shared-auth';
 import { z } from "zod";
+import path from 'path';
+import { fileURLToPath } from 'url';
+import fs from 'fs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 interface CalendarListEntry {
   id?: string | null;
@@ -76,94 +81,8 @@ const server = new Server(
   }
 );
 
-// Initialize OAuth2 client
-async function initializeOAuth2Client() {
-  try {
-    const keysContent = await fs.readFile(getKeysFilePath(), 'utf-8');
-    const keys = JSON.parse(keysContent);
-    
-    const { client_id, client_secret, redirect_uris } = keys.installed;
-    
-    return new OAuth2Client({
-      clientId: client_id,
-      clientSecret: client_secret,
-      redirectUri: redirect_uris[0]
-    });
-  } catch (error) {
-    console.error("Error loading OAuth keys:", error);
-    throw error;
-  }
-}
-
 let oauth2Client: OAuth2Client;
-
-// Helper function to get secure token path
-function getSecureTokenPath(): string {
-  return path.join(
-    path.dirname(new URL(import.meta.url).pathname),
-    '../.gcp-saved-tokens.json'
-  );
-}
-
-// Helper function to load and refresh tokens
-async function loadSavedTokens(): Promise<boolean> {
-  try {
-    const tokenPath = getSecureTokenPath();
-    
-    if (!await fs.access(tokenPath).then(() => true).catch(() => false)) {
-      console.error('No token file found');
-      return false;
-    }
-
-    const tokens = JSON.parse(await fs.readFile(tokenPath, 'utf-8'));
-    
-    if (!tokens || typeof tokens !== 'object') {
-      console.error('Invalid token format');
-      return false;
-    }
-
-    oauth2Client.setCredentials(tokens);
-    
-    const expiryDate = tokens.expiry_date;
-    const isExpired = expiryDate ? Date.now() >= (expiryDate - 5 * 60 * 1000) : true;
-
-    if (isExpired && tokens.refresh_token) {
-      try {
-        const response = await oauth2Client.refreshAccessToken();
-        const newTokens = response.credentials;
-        
-        if (!newTokens.access_token) {
-          throw new Error('Received invalid tokens during refresh');
-        }
-
-        await fs.writeFile(tokenPath, JSON.stringify(newTokens, null, 2), { mode: 0o600 });
-        oauth2Client.setCredentials(newTokens);
-      } catch (refreshError) {
-        console.error('Error refreshing auth token:', refreshError);
-        return false;
-      }
-    }
-
-    oauth2Client.on('tokens', async (newTokens) => {
-      try {
-        const currentTokens = JSON.parse(await fs.readFile(tokenPath, 'utf-8'));
-        const updatedTokens = {
-          ...currentTokens,
-          ...newTokens,
-          refresh_token: newTokens.refresh_token || currentTokens.refresh_token
-        };
-        await fs.writeFile(tokenPath, JSON.stringify(updatedTokens, null, 2), { mode: 0o600 });
-      } catch (error) {
-        console.error('Error saving updated tokens:', error);
-      }
-    });
-
-    return true;
-  } catch (error) {
-    console.error('Error loading tokens:', error);
-    return false;
-  }
-}
+let tokenManager: TokenManager;
 
 // List available tools
 server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -439,38 +358,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 });
 
-function getKeysFilePath(): string {
-  const relativePath = path.join(
-    path.dirname(new URL(import.meta.url).pathname),
-    '../gcp-oauth.keys.json'
-  );
-  const absolutePath = path.resolve(relativePath);
-  return absolutePath;
-}
 
 // Start the server
 async function main() {
-  oauth2Client = await initializeOAuth2Client();
-  const maxRetries = 3;
-  let retryCount = 0;
-  
-  while (retryCount < maxRetries) {
-    const isAuthenticated = await loadSavedTokens();
-    if (isAuthenticated) {
-      break;
-    }
-    
-    console.error(`Authentication attempt ${retryCount + 1} failed, ${maxRetries - retryCount - 1} retries remaining`);
-    retryCount++;
-    
-    if (retryCount === maxRetries) {
-      console.error("All three authentication attempts failed");
-      process.exit(1);
-    }
-    
-    // Wait before retrying
-    await new Promise(resolve => setTimeout(resolve, 1000 * retryCount));
-  }
+  const oauthKeysPath = path.join(__dirname, '../../gcp-oauth.keys.json');
+  console.error('Using oauthKeysPath:', oauthKeysPath);
+  tokenManager = new TokenManager({ service: 'calendar', scopes: GOOGLE_ALL_SCOPES, oauthKeysPath });
+  oauth2Client = await tokenManager.getOAuth2Client();
+  console.error('OAuth2Client clientId:', oauth2Client._clientId);
+  console.error('OAuth2Client credentials:', JSON.stringify(oauth2Client.credentials, null, 2));
+  fs.writeFileSync('/tmp/debug.log', `oauthKeysPath: ${oauthKeysPath}\nclientId: ${oauth2Client._clientId}\ncredentials: ${JSON.stringify(oauth2Client.credentials, null, 2)}\n`);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

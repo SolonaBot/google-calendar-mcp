@@ -3,3 +3,4 @@ build/
 *.log
 gcp-oauth.keys.json
 .gcp-saved-tokens.json
+calendar-oauth.keys.json
